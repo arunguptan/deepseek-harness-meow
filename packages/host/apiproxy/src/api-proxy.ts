@@ -633,6 +633,14 @@ function directoryError(error: unknown): RpcError {
 }
 
 /** Resolved Agent model and project-directory defaults consumed by the API implementation. */
+/**
+ * Image admission policy for prompts on models whose declared input
+ * modalities exclude images. `deny-unsupported` (the default) rejects such
+ * prompts at the gateway; `defer-to-agent` lets images reach the agent layer
+ * so plugins (for example an `agent/pre-step` translator) decide per model.
+ */
+export type ImageAdmissionMode = 'deny-unsupported' | 'defer-to-agent'
+
 export interface ApiProxyDefaults {
   /**
    * The model selection a session starts from when its own log names none. Read on
@@ -667,6 +675,11 @@ export interface ApiProxyDefaults {
    * falls back to platform detection ({@link canOpenNativePath}).
    */
   canOpenPath?: () => boolean
+  /**
+   * Image admission policy for prompts on models whose declared input
+   * modalities exclude images. Absent means {@link ImageAdmissionMode.deny-unsupported}.
+   */
+  imageAdmission?: ImageAdmissionMode
 }
 
 /** The tool/call payload fields the presenter path reads. */
@@ -2294,7 +2307,9 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             })
             const pendingImage = [...found.agent.inbox.nextTurn, ...found.agent.inbox.nextStep]
               .some(message => contentHasImage(message.content))
-            if (pendingImage || messagesHaveImage(found.agent.session.deriveMessages())) {
+            // defer-to-agent also lifts the switch-time gate: plugins handle
+            // images before the model request, so any selection is reachable.
+            if (defaults.imageAdmission !== 'defer-to-agent' && (pendingImage || messagesHaveImage(found.agent.session.deriveMessages()))) {
               const info = await ctx.llm.resolveModelInfo(resolved.provider, resolved.model)
               if (info.inputModalities !== undefined && !info.inputModalities.includes('image')) {
                 return err(request, {
@@ -2482,7 +2497,11 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         const hasImage = content.some(part => part.type === 'image')
         const admit = async (): Promise<RpcResponse<{ accepted: true }>> => {
           try {
-            if (hasImage) {
+            // deny-unsupported (default): refuse images when the selected
+            // model declares no image modality. defer-to-agent: images reach
+            // the agent layer, where plugins (e.g. an agent/pre-step
+            // translator) decide translate-vs-forward per model.
+            if (defaults.imageAdmission !== 'defer-to-agent' && hasImage) {
               const current = selectionFor(agent).current
               const modelInfo = await ctx.llm.resolveModelInfo(current.provider, current.model)
               if (modelInfo.inputModalities !== undefined && !modelInfo.inputModalities.includes('image')) {
