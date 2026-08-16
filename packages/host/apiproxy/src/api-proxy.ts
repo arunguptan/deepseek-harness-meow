@@ -632,6 +632,9 @@ function directoryError(error: unknown): RpcError {
   return { code: 'internal', message: error instanceof Error ? error.message : String(error), details: {} }
 }
 
+/** Image admission policy: deny-unsupported rejects images for text-only models at the gateway (current behavior); defer-to-agent lets images reach the agent layer so plugins decide per model. */
+export type ImageAdmissionMode = 'deny-unsupported' | 'defer-to-agent'
+
 /** Resolved Agent model and project-directory defaults consumed by the API implementation. */
 export interface ApiProxyDefaults {
   /**
@@ -667,6 +670,8 @@ export interface ApiProxyDefaults {
    * falls back to platform detection ({@link canOpenNativePath}).
    */
   canOpenPath?: () => boolean
+  /** Image admission policy. Absent means deny-unsupported (current behavior). */
+  imageAdmission?: ImageAdmissionMode
 }
 
 /** The tool/call payload fields the presenter path reads. */
@@ -2294,7 +2299,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             })
             const pendingImage = [...found.agent.inbox.nextTurn, ...found.agent.inbox.nextStep]
               .some(message => contentHasImage(message.content))
-            if (pendingImage || messagesHaveImage(found.agent.session.deriveMessages())) {
+            if (defaults.imageAdmission !== 'defer-to-agent' && (pendingImage || messagesHaveImage(found.agent.session.deriveMessages()))) {
               const info = await ctx.llm.resolveModelInfo(resolved.provider, resolved.model)
               if (info.inputModalities !== undefined && !info.inputModalities.includes('image')) {
                 return err(request, {
@@ -2482,7 +2487,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         const hasImage = content.some(part => part.type === 'image')
         const admit = async (): Promise<RpcResponse<{ accepted: true }>> => {
           try {
-            if (hasImage) {
+            if (defaults.imageAdmission !== 'defer-to-agent' && hasImage) {
               const current = selectionFor(agent).current
               const modelInfo = await ctx.llm.resolveModelInfo(current.provider, current.model)
               if (modelInfo.inputModalities !== undefined && !modelInfo.inputModalities.includes('image')) {
